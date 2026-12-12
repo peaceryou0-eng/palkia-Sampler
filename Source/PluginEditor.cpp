@@ -309,13 +309,14 @@ DrumSamplerEditor::DrumSamplerEditor (DrumSamplerProcessor& p)
     chokeLabel.setColour (Label::textColourId, Colours_::dim);
 
     for (auto* k : { &master, &volume, &pan, &pitch, &fine, &stretch, &velSens, &attack, &release,
-                     &lowFreq, &lowGain, &midFreq, &midGain, &midQ, &highFreq, &highGain })
+                     &lowFreq, &lowGain, &midFreq, &midGain, &midQ, &highFreq, &highGain,
+                     &gateThr, &gateHold, &gateRel, &tsAttack, &tsSustain })
         addAndMakeVisible (k);
 
     master.attach (proc.apvts, "master");
 
     bindSelectedPad();
-    setSize (1140, 660);
+    setSize (1140, 790);
     startTimerHz (30);
 }
 
@@ -369,6 +370,11 @@ void DrumSamplerEditor::bindSelectedPad()
     midQ.attach     (s, pid (i, "midq"));
     highFreq.attach (s, pid (i, "highfreq"));
     highGain.attach (s, pid (i, "highgain"));
+    gateThr.attach  (s, pid (i, "gatethr"));
+    gateHold.attach (s, pid (i, "gatehold"));
+    gateRel.attach  (s, pid (i, "gaterel"));
+    tsAttack.attach (s, pid (i, "tsattack"));
+    tsSustain.attach (s, pid (i, "tssustain"));
 
     timerCallback();
 }
@@ -478,6 +484,8 @@ void DrumSamplerEditor::paint (Graphics& g)
     section (sampleArea, "SAMPLE  -  pitch / time stretch / reverse");
     section (envArea,    "VELOCITY / ENVELOPE");
     section (eqArea,     "EQ  (3 band)");
+    section (gateArea,   "GATE");
+    section (tsArea,     "TRANSIENT SHAPER");
 }
 
 void DrumSamplerEditor::resized()
@@ -542,6 +550,26 @@ void DrumSamplerEditor::resized()
         keepLenButton.setBounds (toggles.removeFromLeft (170));
         toggles.removeFromLeft (8);
         oneShotButton.setBounds (toggles.removeFromLeft (110));
+    }
+
+    r.removeFromTop (8);
+    {
+        auto dynRow = r.removeFromTop (knobH + 26);
+        gateArea = dynRow.removeFromLeft (knobW * 3 + 16);
+        dynRow.removeFromLeft (8);
+        tsArea = dynRow.removeFromLeft (knobW * 2 + 16);
+
+        auto a = gateArea.reduced (8, 0);
+        a.removeFromTop (22);
+        auto row = a.removeFromTop (knobH);
+        for (auto* k : { &gateThr, &gateHold, &gateRel })
+            k->setBounds (row.removeFromLeft (knobW));
+
+        auto b = tsArea.reduced (8, 0);
+        b.removeFromTop (22);
+        auto row2t = b.removeFromTop (knobH);
+        for (auto* k : { &tsAttack, &tsSustain })
+            k->setBounds (row2t.removeFromLeft (knobW));
     }
 
     r.removeFromTop (8);

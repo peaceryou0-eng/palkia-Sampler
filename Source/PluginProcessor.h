@@ -80,6 +80,8 @@ private:
         std::atomic<float>* lowFreq {}; std::atomic<float>* lowGain {};
         std::atomic<float>* midFreq {}; std::atomic<float>* midGain {}; std::atomic<float>* midQ {};
         std::atomic<float>* highFreq {}; std::atomic<float>* highGain {};
+        std::atomic<float>* gateThr {}; std::atomic<float>* gateHold {}; std::atomic<float>* gateRel {};
+        std::atomic<float>* tsAttack {}; std::atomic<float>* tsSustain {};
     };
 
     struct Pad
@@ -103,6 +105,7 @@ private:
         // audio thread only
         SampleData::Ptr audio;
         Biquad eq[3];
+        PadDynamics dyn;
         float  eqCache[7] { -1, -1, -1, -1, -1, -1, -1 };
         int    tail = 0;
         float  lastGainL = 0.0f, lastGainR = 0.0f;

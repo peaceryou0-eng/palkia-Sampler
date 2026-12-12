@@ -117,11 +117,13 @@ private:
     Knob velSens { "Vel Sens" }, attack { "Attack" }, release { "Release" };
     Knob lowFreq { "Low Freq" }, lowGain { "Low Gain" }, midFreq { "Mid Freq" }, midGain { "Mid Gain" },
          midQ { "Mid Q" }, highFreq { "High Freq" }, highGain { "High Gain" };
+    Knob gateThr { "Threshold" }, gateHold { "Hold" }, gateRel { "Release" },
+         tsAttack { "Attack" }, tsSustain { "Sustain" };
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> noteAttachment, chokeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> reverseAttachment, keepLenAttachment, oneShotAttachment;
 
-    juce::Rectangle<int> sampleArea, envArea, eqArea;
+    juce::Rectangle<int> sampleArea, envArea, eqArea, gateArea, tsArea;
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumSamplerEditor)

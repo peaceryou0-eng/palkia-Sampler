@@ -114,6 +114,25 @@ AudioProcessorValueTreeState::ParameterLayout DrumSamplerProcessor::createLayout
                          NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
                          AudioParameterFloatAttributes().withStringFromValueFunction (dbStr)));
 
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("gatethr"), pre + "Gate Threshold",
+                         NormalisableRange<float> (-80.0f, 0.0f, 0.1f, 1.6f), -80.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return v <= -79.9f ? String ("Off") : String (v, 1) + " dB"; })));
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("gatehold"), pre + "Gate Hold",
+                         NormalisableRange<float> (0.0f, 500.0f, 0.1f, 0.4f), 10.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (msStr)));
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("gaterel"), pre + "Gate Release",
+                         NormalisableRange<float> (1.0f, 1000.0f, 0.1f, 0.4f), 40.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (msStr)));
+
+        auto pctStr = [] (float v, int) { return (v > 0 ? "+" : "") + String ((int) v) + " %"; };
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("tsattack"), pre + "Transient Attack",
+                         NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pctStr)));
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("tssustain"), pre + "Transient Sustain",
+                         NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pctStr)));
+
         layout.add (std::move (g));
     }
 
@@ -141,6 +160,8 @@ DrumSamplerProcessor::DrumSamplerProcessor()
         p.lowFreq = get ("lowfreq"); p.lowGain = get ("lowgain");
         p.midFreq = get ("midfreq"); p.midGain = get ("midgain");  p.midQ = get ("midq");
         p.highFreq = get ("highfreq"); p.highGain = get ("highgain");
+        p.gateThr = get ("gatethr");   p.gateHold = get ("gatehold"); p.gateRel = get ("gaterel");
+        p.tsAttack = get ("tsattack"); p.tsSustain = get ("tssustain");
     }
 
     startTimer (40);
@@ -173,6 +194,7 @@ void DrumSamplerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     {
         for (auto& f : p.eq) f.reset();
         for (auto& c : p.eqCache) c = -1.0f;
+        p.dyn.reset();
         p.tail = 0;
     }
 }
@@ -258,14 +280,20 @@ void DrumSamplerProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         }
 
         if (p.activeThisBlock)
-            p.tail = (int) hostRate; // keep running the EQ for 1 s after the last voice
+            p.tail = (int) hostRate; // keep running EQ/dynamics for 1 s after the last voice
         else if (p.tail > 0)
             p.tail -= numSamples;
         else
         {
             p.lastGainL = gL; p.lastGainR = gR;
+            p.dyn.reset();
             continue;
         }
+
+        // gate -> transient shaper (before EQ / fader)
+        p.dyn.process (padBus.getWritePointer (i * 2), padBus.getWritePointer (i * 2 + 1), numSamples, hostRate,
+                       pp.gateThr->load(), pp.gateHold->load(), pp.gateRel->load(),
+                       pp.tsAttack->load(), pp.tsSustain->load());
 
         // EQ coefficient update only when something changed
         const float eqNow[7] = { pp.lowFreq->load(), pp.lowGain->load(), pp.midFreq->load(), pp.midGain->load(),

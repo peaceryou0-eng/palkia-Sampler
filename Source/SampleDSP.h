@@ -92,6 +92,100 @@ private:
     float z1[2] {}, z2[2] {};
 };
 
+
+//==============================================================================
+// Per-pad noise gate + transient shaper (stereo-linked). Audio-thread safe.
+class PadDynamics
+{
+public:
+    void reset() noexcept
+    {
+        gateGain = 1.0f; gateOpen = true; holdLeft = 0;
+        fastA = slowA = fastR = slowR = 0.0f;
+    }
+
+    // thresholdDb <= -80 disables the gate. attack/sustain in -100..100 %.
+    void process (float* L, float* R, int n, double sr,
+                  float thresholdDb, float holdMs, float releaseMs,
+                  float attackPct, float sustainPct) noexcept
+    {
+        const bool gateOn = thresholdDb > -79.9f;
+        const bool tsOn   = std::abs (attackPct) > 0.5f || std::abs (sustainPct) > 0.5f;
+
+        if (! gateOn)
+        {
+            gateGain = 1.0f; gateOpen = true; holdLeft = 0;
+        }
+
+        if (! gateOn && ! tsOn)
+            return;
+
+        auto coef = [sr] (float ms) { return std::exp (-1.0f / (juce::jmax (0.01f, ms) * 0.001f * (float) sr)); };
+
+        const float thrOpen  = juce::Decibels::decibelsToGain (thresholdDb);
+        const float thrClose = thrOpen * 0.63f;              // 4 dB hysteresis
+        const int   holdSamples = (int) (holdMs * 0.001f * (float) sr);
+        const float gAtt = coef (0.1f);
+        const float relStep = 1.0f / juce::jmax (1.0f, releaseMs * 0.001f * (float) sr);
+
+        const float cFast = coef (0.1f), cSlow = coef (15.0f);
+        const float cRelA = coef (100.0f), cRelFast = coef (20.0f), cRelSlow = coef (250.0f);
+        const float att = attackPct * 0.01f, sus = sustainPct * 0.01f;
+
+        auto follow = [] (float& e, float x, float a, float r) { e = x + (e - x) * (x > e ? a : r); };
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = juce::jmax (std::abs (L[i]), std::abs (R[i]));
+            float g = 1.0f;
+
+            if (gateOn)
+            {
+                if (x >= thrOpen)          { gateOpen = true; holdLeft = holdSamples; }
+                else if (gateOpen)
+                {
+                    if (holdLeft > 0)       --holdLeft;
+                    else if (x < thrClose)  gateOpen = false;
+                }
+
+                if (gateOpen)
+                    gateGain = 1.0f + (gateGain - 1.0f) * gAtt;          // fast open
+                else
+                    gateGain = juce::jmax (0.0f, gateGain - relStep);    // linear close over 'release'
+                g = gateGain;
+            }
+
+            if (tsOn)
+            {
+                follow (fastA, x, cFast, cRelA);
+                follow (slowA, fastA, cSlow, cRelA);   // lags fastA only on rising edges
+                follow (fastR, x, cFast, cRelFast);
+                follow (slowR, x, cFast, cRelSlow);
+
+                constexpr float eps = 1.0e-5f;
+                const float attackDb  = juce::jmax (0.0f, 20.0f * std::log10 ((fastA + eps) / (slowA + eps))); // hits
+                const float sustainDb = juce::jmax (0.0f, 20.0f * std::log10 ((slowR + eps) / (fastR + eps))); // tails
+                const float aGain = juce::jlimit (-24.0f, 12.0f, att * attackDb * 0.5f);
+                const float sGain = juce::jlimit (-30.0f, 12.0f, sus * sustainDb * 0.8f);
+                const float gDb = aGain + sGain;
+                g *= std::exp (gDb * 0.115129255f);
+            }
+
+            L[i] *= g;
+            R[i] *= g;
+        }
+
+        if (! std::isfinite (fastA + slowA + fastR + slowR + gateGain))
+            reset();
+    }
+
+private:
+    float gateGain = 1.0f;
+    bool  gateOpen = true;
+    int   holdLeft = 0;
+    float fastA = 0, slowA = 0, fastR = 0, slowR = 0;
+};
+
 //==============================================================================
 namespace SampleDSP
 {
