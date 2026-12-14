@@ -102,12 +102,13 @@ public:
     {
         gateGain = 1.0f; gateOpen = true; holdLeft = 0;
         fastA = slowA = fastR = slowR = 0.0f;
+        compEnv = 0.0f;
     }
 
     // thresholdDb <= -80 disables the gate. attack/sustain in -100..100 %.
     void process (float* L, float* R, int n, double sr,
                   float thresholdDb, float holdMs, float releaseMs,
-                  float attackPct, float sustainPct) noexcept
+                  float attackPct, float sustainPct, float compThrDb) noexcept
     {
         const bool gateOn = thresholdDb > -79.9f;
         const bool tsOn   = std::abs (attackPct) > 0.5f || std::abs (sustainPct) > 0.5f;
@@ -117,7 +118,9 @@ public:
             gateGain = 1.0f; gateOpen = true; holdLeft = 0;
         }
 
-        if (! gateOn && ! tsOn)
+        const bool compOn = compThrDb < -0.1f;
+
+        if (! gateOn && ! tsOn && ! compOn)
             return;
 
         auto coef = [sr] (float ms) { return std::exp (-1.0f / (juce::jmax (0.01f, ms) * 0.001f * (float) sr)); };
@@ -133,6 +136,11 @@ public:
         const float att = attackPct * 0.01f, sus = sustainPct * 0.01f;
 
         auto follow = [] (float& e, float x, float a, float r) { e = x + (e - x) * (x > e ? a : r); };
+
+        // simple lo-fi compressor: fixed 4:1, 1 ms / 80 ms, partial auto make-up
+        constexpr float ratio = 4.0f;
+        const float cCompA = coef (1.0f), cCompR = coef (80.0f);
+        const float makeupDb = -compThrDb * (1.0f - 1.0f / ratio) * 0.33f;
 
         for (int i = 0; i < n; ++i)
         {
@@ -171,11 +179,21 @@ public:
                 g *= std::exp (gDb * 0.115129255f);
             }
 
+            if (compOn)
+            {
+                const float y = x * g;   // level after gate / shaper
+                follow (compEnv, y, cCompA, cCompR);
+                const float levelDb = 20.0f * std::log10 (compEnv + 1.0e-6f);
+                const float over = levelDb - compThrDb;
+                const float grDb = over > 0.0f ? -over * (1.0f - 1.0f / ratio) : 0.0f;
+                g *= std::exp ((grDb + makeupDb) * 0.115129255f);
+            }
+
             L[i] *= g;
             R[i] *= g;
         }
 
-        if (! std::isfinite (fastA + slowA + fastR + slowR + gateGain))
+        if (! std::isfinite (fastA + slowA + fastR + slowR + gateGain + compEnv))
             reset();
     }
 
@@ -184,6 +202,7 @@ private:
     bool  gateOpen = true;
     int   holdLeft = 0;
     float fastA = 0, slowA = 0, fastR = 0, slowR = 0;
+    float compEnv = 0;
 };
 
 //==============================================================================

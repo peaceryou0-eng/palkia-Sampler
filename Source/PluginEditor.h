@@ -56,12 +56,28 @@ public:
     void fileDragExit (const juce::StringArray&) override               { dragOver = false; repaint(); }
     void filesDropped (const juce::StringArray& files, int, int) override;
 
+    // start / end markers and compressor threshold line
+    void updateFromParams();
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
 private:
+    enum class Target { none, start, end, comp };
+    Target findTarget (juce::Point<float> p) const;
+    float  yForDb (float db, bool lower) const;
+    juce::RangedAudioParameter* param (Target t) const;
+
     void rebuild();
     DrumSamplerEditor& editor;
     SampleData::Ptr sample;
     std::vector<std::pair<float, float>> peaks;
     bool dragOver = false;
+
+    float startN = 0.0f, endN = 1.0f, compDb = 0.0f;
+    Target dragging = Target::none;
 };
 
 //==============================================================================

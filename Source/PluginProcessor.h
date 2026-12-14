@@ -82,6 +82,7 @@ private:
         std::atomic<float>* highFreq {}; std::atomic<float>* highGain {};
         std::atomic<float>* gateThr {}; std::atomic<float>* gateHold {}; std::atomic<float>* gateRel {};
         std::atomic<float>* tsAttack {}; std::atomic<float>* tsSustain {};
+        std::atomic<float>* start {}; std::atomic<float>* end {}; std::atomic<float>* compThr {};
     };
 
     struct Pad
@@ -123,6 +124,9 @@ private:
         bool   fromPreview = false;
         SampleData::Ptr data;
         double pos = 0.0;
+        double endPos = 0.0;
+        bool   fadeIn = false, fadeOut = false;
+        int    age = 0;
         float  velGain = 1.0f;
         float  env = 0.0f;
         float  attackStep = 1.0f;

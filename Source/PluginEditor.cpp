@@ -181,6 +181,14 @@ void WaveformView::rebuild()
     repaint();
 }
 
+float WaveformView::yForDb (float db, bool lower) const
+{
+    const float mid  = (float) getHeight() * 0.5f;
+    const float half = (float) getHeight() * 0.45f;
+    const float lin  = Decibels::decibelsToGain (db);
+    return lower ? mid + lin * half : mid - lin * half;
+}
+
 void WaveformView::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
@@ -195,16 +203,156 @@ void WaveformView::paint (Graphics& g)
         return;
     }
 
+    const float w = r.getWidth();
     const float mid = r.getCentreY();
     const float half = r.getHeight() * 0.45f;
-    g.setColour (Colours_::accent2.withAlpha (0.85f));
-    for (size_t x = 0; x < peaks.size(); ++x)
-        g.drawVerticalLine ((int) x, mid - peaks[x].second * half, mid - peaks[x].first * half + 1.0f);
+    const float thrLin = Decibels::decibelsToGain (compDb);
+    const bool  compOn = compDb < -0.1f;
+    const int   xs = roundToInt (startN * w), xe = roundToInt (endN * w);
+
+    for (size_t xi = 0; xi < peaks.size(); ++xi)
+    {
+        const int x = (int) xi;
+        const bool inside = x >= xs && x <= xe;
+        const float hi = peaks[xi].second, lo = peaks[xi].first;
+
+        g.setColour (Colours_::accent2.withAlpha (inside ? 0.85f : 0.2f));
+        g.drawVerticalLine (x, mid - hi * half, mid - lo * half + 1.0f);
+
+        // the part above the compressor line is drawn orange
+        if (compOn && inside)
+        {
+            g.setColour (Colours_::accent.withAlpha (0.9f));
+            if (hi > thrLin)  g.drawVerticalLine (x, mid - hi * half, mid - thrLin * half);
+            if (-lo > thrLin) g.drawVerticalLine (x, mid + thrLin * half, mid - lo * half + 1.0f);
+        }
+    }
+
+    // compressor threshold lines (mirrored)
+    const float yTop = yForDb (compDb, false), yBot = yForDb (compDb, true);
+    g.setColour (compOn ? Colours_::accent : Colours_::dim.withAlpha (0.6f));
+    const float dash[] = { 6.0f, 4.0f };
+    g.drawDashedLine ({ 0.0f, yTop, w, yTop }, dash, 2, compOn ? 1.6f : 1.0f);
+    g.drawDashedLine ({ 0.0f, yBot, w, yBot }, dash, 2, compOn ? 1.6f : 1.0f);
+
+    // start / end markers
+    g.setColour (Colours_::text);
+    for (int x : { xs, xe })
+    {
+        g.drawVerticalLine (jlimit (0, (int) w - 1, x), 0.0f, r.getHeight());
+        g.fillRect ((float) jlimit (0, (int) w - 8, x - 4), 0.0f, 8.0f, 8.0f);
+    }
+
+    g.setFont (FontOptions (12.0f, Font::bold));
+    g.setColour (compOn ? Colours_::accent : Colours_::dim);
+    g.drawText (compOn ? "COMP " + String (compDb, 1) + " dB" : String ("COMP Off - drag the dashed line down"),
+                getLocalBounds().reduced (8, 4), Justification::bottomLeft);
 
     g.setColour (Colours_::dim);
     g.setFont (FontOptions (12.0f));
-    const double secs = sample->buffer.getNumSamples() / sample->sampleRate;
-    g.drawText (String (secs, 3) + " s  (processed)", getLocalBounds().reduced (6), Justification::topRight);
+    const double secs = sample->buffer.getNumSamples() / sample->sampleRate * (endN - startN);
+    g.drawText (String (secs, 3) + " s", getLocalBounds().reduced (8, 4), Justification::topRight);
+}
+
+RangedAudioParameter* WaveformView::param (Target t) const
+{
+    const int pad = editor.getSelectedPad();
+    switch (t)
+    {
+        case Target::start: return editor.proc.apvts.getParameter (pid (pad, "start"));
+        case Target::end:   return editor.proc.apvts.getParameter (pid (pad, "end"));
+        case Target::comp:  return editor.proc.apvts.getParameter (pid (pad, "compthr"));
+        case Target::none:
+        default:            return nullptr;
+    }
+}
+
+void WaveformView::updateFromParams()
+{
+    const int pad = editor.getSelectedPad();
+    auto& s = editor.proc.apvts;
+    const float st = s.getRawParameterValue (pid (pad, "start"))->load();
+    const float en = s.getRawParameterValue (pid (pad, "end"))->load();
+    const float cd = s.getRawParameterValue (pid (pad, "compthr"))->load();
+
+    if (! approximatelyEqual (st, startN) || ! approximatelyEqual (en, endN) || ! approximatelyEqual (cd, compDb))
+    {
+        startN = st; endN = en; compDb = cd;
+        repaint();
+    }
+}
+
+WaveformView::Target WaveformView::findTarget (Point<float> p) const
+{
+    if (peaks.empty())
+        return Target::none;
+
+    const float w = (float) getWidth();
+    if (std::abs (p.x - startN * w) < 7.0f) return Target::start;
+    if (std::abs (p.x - endN * w) < 7.0f)   return Target::end;
+    if (std::abs (p.y - yForDb (compDb, false)) < 7.0f || std::abs (p.y - yForDb (compDb, true)) < 7.0f)
+        return Target::comp;
+    return Target::none;
+}
+
+void WaveformView::mouseMove (const MouseEvent& e)
+{
+    const auto t = findTarget (e.position);
+    setMouseCursor (t == Target::comp ? MouseCursor::UpDownResizeCursor
+                  : t == Target::none ? MouseCursor::NormalCursor
+                                      : MouseCursor::LeftRightResizeCursor);
+}
+
+void WaveformView::mouseDown (const MouseEvent& e)
+{
+    dragging = findTarget (e.position);
+    if (auto* p = param (dragging))
+        p->beginChangeGesture();
+    mouseDrag (e);
+}
+
+void WaveformView::mouseDrag (const MouseEvent& e)
+{
+    auto* p = param (dragging);
+    if (p == nullptr)
+        return;
+
+    float value = 0.0f;
+    const float w = (float) jmax (1, getWidth());
+
+    if (dragging == Target::start)
+        value = jlimit (0.0f, endN - 0.01f, e.position.x / w);
+    else if (dragging == Target::end)
+        value = jlimit (startN + 0.01f, 1.0f, e.position.x / w);
+    else
+    {
+        // distance from the centre line -> amplitude -> dB
+        const float half = (float) getHeight() * 0.45f;
+        const float lin = std::abs (e.position.y - (float) getHeight() * 0.5f) / half;
+        value = jlimit (-48.0f, 0.0f, Decibels::gainToDecibels (lin, -100.0f));
+    }
+
+    p->setValueNotifyingHost (p->convertTo0to1 (value));
+    updateFromParams();
+}
+
+void WaveformView::mouseUp (const MouseEvent&)
+{
+    if (auto* p = param (dragging))
+        p->endChangeGesture();
+    dragging = Target::none;
+}
+
+void WaveformView::mouseDoubleClick (const MouseEvent& e)
+{
+    // double-click a marker / line to reset it
+    if (auto* p = param (findTarget (e.position)))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->getDefaultValue());
+        p->endChangeGesture();
+        updateFromParams();
+    }
 }
 
 bool WaveformView::isInterestedInFileDrag (const StringArray& files) { return anyAudioFile (editor.proc, files); }
@@ -270,7 +418,7 @@ DrumSamplerEditor::DrumSamplerEditor (DrumSamplerProcessor& p)
     titleLabel.setColour (Label::textColourId, Colours_::accent);
     addAndMakeVisible (titleLabel);
 
-    hintLabel.setText ("Drop files on pads (multiple files fill consecutive pads). Click a pad to audition.",
+    hintLabel.setText ("Drop files on pads. Click a pad to audition. Waveform: drag white markers to trim, drag the dashed line to compress.",
                        dontSendNotification);
     hintLabel.setFont (FontOptions (12.0f));
     hintLabel.setColour (Label::textColourId, Colours_::dim);
@@ -442,6 +590,7 @@ void DrumSamplerEditor::timerCallback()
                       dontSendNotification);
 
     waveform.setSample (proc.getPlaybackSample (selected));
+    waveform.updateFromParams();
 
     int learnedPad = -1, learnedNote = -1;
     if (proc.popLearnedNote (learnedPad, learnedNote))

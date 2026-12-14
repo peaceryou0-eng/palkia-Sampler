@@ -133,6 +133,19 @@ AudioProcessorValueTreeState::ParameterLayout DrumSamplerProcessor::createLayout
                          NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
                          AudioParameterFloatAttributes().withStringFromValueFunction (pctStr)));
 
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("start"), pre + "Sample Start",
+                         NormalisableRange<float> (0.0f, 1.0f, 0.0001f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return String (v * 100.0f, 1) + " %"; })));
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("end"), pre + "Sample End",
+                         NormalisableRange<float> (0.0f, 1.0f, 0.0001f), 1.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return String (v * 100.0f, 1) + " %"; })));
+        g->addChild (std::make_unique<AudioParameterFloat> (P ("compthr"), pre + "Comp Threshold",
+                         NormalisableRange<float> (-48.0f, 0.0f, 0.1f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return v >= -0.1f ? String ("Off") : String (v, 1) + " dB"; })));
+
         layout.add (std::move (g));
     }
 
@@ -162,6 +175,7 @@ DrumSamplerProcessor::DrumSamplerProcessor()
         p.highFreq = get ("highfreq"); p.highGain = get ("highgain");
         p.gateThr = get ("gatethr");   p.gateHold = get ("gatehold"); p.gateRel = get ("gaterel");
         p.tsAttack = get ("tsattack"); p.tsSustain = get ("tssustain");
+        p.start = get ("start");       p.end = get ("end");           p.compThr = get ("compthr");
     }
 
     startTimer (40);
@@ -290,10 +304,10 @@ void DrumSamplerProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
             continue;
         }
 
-        // gate -> transient shaper (before EQ / fader)
+        // gate -> transient shaper -> compressor (before EQ / fader)
         p.dyn.process (padBus.getWritePointer (i * 2), padBus.getWritePointer (i * 2 + 1), numSamples, hostRate,
                        pp.gateThr->load(), pp.gateHold->load(), pp.gateRel->load(),
-                       pp.tsAttack->load(), pp.tsSustain->load());
+                       pp.tsAttack->load(), pp.tsSustain->load(), pp.compThr->load());
 
         // EQ coefficient update only when something changed
         const float eqNow[7] = { pp.lowFreq->load(), pp.lowGain->load(), pp.midFreq->load(), pp.midGain->load(),
@@ -400,7 +414,16 @@ void DrumSamplerProcessor::startVoice (int padIndex, float velocity, int note, b
     v.note        = note;
     v.fromPreview = fromPreview;
     v.data        = pad.audio;
-    v.pos         = 0.0;
+    {
+        const double len   = (double) pad.audio->buffer.getNumSamples();
+        const float  st    = jlimit (0.0f, 1.0f, pad.p.start->load());
+        const float  en    = jlimit (0.0f, 1.0f, pad.p.end->load());
+        v.pos     = st * len;
+        v.endPos  = jlimit (v.pos + 16.0, len, (double) en * len);
+        v.fadeIn  = st > 0.0005f;      // avoid clicks when trimmed
+        v.fadeOut = en < 0.9995f;
+        v.age     = 0;
+    }
     v.velGain     = (1.0f - sens) + sens * vel * vel;   // velocity -> loudness
     v.order       = ++voiceCounter;
     v.stage       = 0;
@@ -460,7 +483,7 @@ void DrumSamplerProcessor::renderVoices (int start, int num)
 
         for (int i = 0; i < num; ++i)
         {
-            if (v.pos >= (double) (len - 1))
+            if (v.pos >= v.endPos - 1.0 || v.pos >= (double) (len - 1))
             {
                 v.active = false;
                 break;
@@ -479,7 +502,17 @@ void DrumSamplerProcessor::renderVoices (int start, int num)
 
             const int   idx = (int) v.pos;
             const float t   = (float) (v.pos - idx);
-            const float g   = v.env * v.velGain;
+            float g = v.env * v.velGain;
+
+            if (v.fadeIn && v.age < 64)
+                g *= (float) v.age / 64.0f;
+            if (v.fadeOut)
+            {
+                const double remaining = (v.endPos - v.pos) / inc;
+                if (remaining < 96.0)
+                    g *= (float) (remaining / 96.0);
+            }
+            ++v.age;
 
             outL[i] += hermite (L, len, idx, t) * g;
             outR[i] += hermite (R, len, idx, t) * g;
